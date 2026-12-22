@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Sehlstedt
 
 ;; Author: Sehlstedt
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "28.1"))
 ;; Keywords: outlines, hypermedia, convenience
 ;; URL: https://github.com/Sehlstedt/sroamer.el
@@ -13,7 +13,8 @@
 
 ;; Browse the notes on your SRoamer server from Emacs.
 ;;
-;;   M-x sroamer        the list of notes (asks for server and API key the first time)
+;;   M-x sroamer        the list of notes, in a panel at the bottom; type to search
+;;                      (asks for server and API key the first time)
 ;;   M-x sroamer-find   jump to a note by name
 ;;
 ;; Notes are downloaded to a local cache, so browsing and searching is instant
@@ -63,6 +64,14 @@ nil means auth-source: the entry for the server's host with the login
 (defcustom sroamer-sync-interval 120
   "Seconds between syncs while an SRoamer buffer is open, or nil for never."
   :type '(choice (const :tag "Only when asked" nil) natnum))
+
+(defcustom sroamer-list-height 0.35
+  "Height of the list: a fraction of the frame, or a number of lines."
+  :type '(choice (float :tag "Fraction of the frame") (natnum :tag "Lines")))
+
+(defcustom sroamer-follow t
+  "Non-nil shows the note at point above the list as you move."
+  :type 'boolean)
 
 (defcustom sroamer-curl-program "curl"
   "The curl program."
@@ -608,7 +617,7 @@ LOUD means report the result."
                     (let ((tag (concat "#" (funcall m 15))))
                       (propertize tag 'face 'sroamer-tag 'button '(t) 'category 'default-button
                                   'follow-link t 'help-echo "Show notes with this tag"
-                                  'action (lambda (_) (sroamer-search tag))))))))))
+                                  'action (lambda (_) (sroamer--open-list tag))))))))))
         (if (not new)
             (setq from (1+ beg))        ; not markup after all
           (push (substring text pos beg) out)
@@ -731,7 +740,8 @@ ALIGNS has `right', `center' or nil per column."
 (defvar-local sroamer--query "" "What the list is searched for.")
 (defvar-local sroamer--closed nil "Folders that are folded in the list.")
 (defvar-local sroamer--recent nil "Non-nil sorts the list by time, without folders.")
-(defvar-local sroamer--follow nil "Non-nil shows the note at point as you move.")
+(defvar sroamer--before nil
+  "What a preview replaced, as (WINDOW BUFFER START POINT), to put back on cancel.")
 
 (defun sroamer--icon (note)
   "A symbol for NOTE's type."
@@ -845,12 +855,12 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
         (push n (cdr (ensure (sroamer--folder (plist-get n :name)))))))
     tree))
 
-(defun sroamer--list-draw ()
-  "Draw the list again, staying on the same line."
+(defun sroamer--list-draw (&optional top)
+  "Draw the list again, staying on the same line, or on the first if TOP."
   (let* ((inhibit-read-only t)
-         (note (get-text-property (point) 'sroamer-note))
-         (folder (get-text-property (point) 'sroamer-folder))
-         (line (line-number-at-pos))
+         (note (and (not top) (get-text-property (point) 'sroamer-note)))
+         (folder (and (not top) (get-text-property (point) 'sroamer-folder)))
+         (line (if top 1 (line-number-at-pos)))
          (notes (hash-table-values sroamer--notes)))
     (erase-buffer)
     (cond
@@ -859,7 +869,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
      ((not (string-empty-p sroamer--query))
       (let ((hits (sroamer--search sroamer--query)))
         (if (not hits)
-            (insert "\n  No notes match.  / searches again, DEL shows everything.\n")
+            (insert "\n  No notes match.\n")
           (pcase-dolist (`(,n . ,snippet) hits)
             (sroamer--insert-note-line n 0 (plist-get n :name) snippet)))))
      (sroamer--recent
@@ -912,23 +922,33 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
   "Go to the next (or Nth next) line."
   (interactive "p" sroamer-list-mode)
   (sroamer--move (or n 1))
-  (when sroamer--follow (sroamer--preview)))
+  (when sroamer-follow (sroamer--preview)))
 
 (defun sroamer-previous (&optional n)
   "Go to the previous (or Nth previous) line."
   (interactive "p" sroamer-list-mode)
   (sroamer-next (- (or n 1))))
 
+(defun sroamer--main-window ()
+  "The window for notes: this one, or the last used one if this is a side window."
+  (if (not (window-parameter nil 'window-side))
+      (selected-window)
+    (let ((windows (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                                 (window-list nil 'no-minibuffer))))
+      (car (sort windows (lambda (a b) (> (window-use-time a) (window-use-time b))))))))
+
 (defun sroamer--preview ()
-  "Show the note at point in another window, staying in the list."
-  (when-let ((name (get-text-property (point) 'sroamer-note)))
-    (let ((buffer (sroamer--note-buffer name)))
-      (display-buffer buffer '((display-buffer-reuse-window display-buffer-use-some-window
-                                                            display-buffer-pop-up-window)
-                               (inhibit-same-window . t))))))
+  "Show the note at point above the list, staying in the list."
+  (when-let ((name (get-text-property (point) 'sroamer-note))
+             (window (sroamer--main-window)))
+    (unless (or sroamer--before (eq window (selected-window)))
+      (setq sroamer--before (list window (window-buffer window) (window-start window) (window-point window))))
+    (unless (eq window (selected-window))
+      (let ((buffer (sroamer--note-buffer name)))
+        (with-selected-window window (pop-to-buffer-same-window buffer t))))))
 
 (defun sroamer-preview ()
-  "Show the note at point in another window; again to scroll it."
+  "Show the note at point above the list; again to scroll it."
   (interactive nil sroamer-list-mode)
   (let* ((name (get-text-property (point) 'sroamer-note))
          (buffer (get-buffer "*SRoamer note*"))
@@ -941,9 +961,32 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
 (defun sroamer-toggle-follow ()
   "Turn on or off showing each note as you move through the list."
   (interactive nil sroamer-list-mode)
-  (setq sroamer--follow (not sroamer--follow))
-  (when sroamer--follow (sroamer--preview))
-  (message "Notes %s shown as you move" (if sroamer--follow "are" "are not")))
+  (setq sroamer-follow (not sroamer-follow))
+  (when sroamer-follow (sroamer--preview))
+  (message "Notes %s shown as you move" (if sroamer-follow "are" "are not")))
+
+(defun sroamer--leave-list ()
+  "Close the list, if this is it, and select the window for notes."
+  (when (derived-mode-p 'sroamer-list-mode)
+    (let ((main (sroamer--main-window)))
+      (setq sroamer--before nil)
+      (when (window-parameter nil 'window-side) (delete-window))
+      (when (window-live-p main) (select-window main)))))
+
+(defun sroamer-close ()
+  "Close the list, and put back what a preview replaced."
+  (interactive nil sroamer-list-mode)
+  (let ((before sroamer--before))
+    (if (window-parameter nil 'window-side)
+        (sroamer--leave-list)
+      (setq sroamer--before nil)
+      (quit-window))
+    (pcase before
+      ((and `(,window ,buffer ,start ,point)
+            (guard (and (window-live-p window) (buffer-live-p buffer))))
+       (unless (eq (window-buffer window) buffer) (set-window-buffer window buffer))
+       (set-window-start window start t)
+       (set-window-point window point)))))
 
 (defun sroamer-toggle-folder ()
   "Fold or unfold the folder at point, or the one the note is in."
@@ -965,7 +1008,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
   "Open the note at point, or fold the folder."
   (interactive nil sroamer-list-mode)
   (if-let ((name (get-text-property (point) 'sroamer-note)))
-      (sroamer-open name)
+      (progn (sroamer--leave-list) (sroamer-open name))
     (sroamer-toggle-folder)))
 
 (defun sroamer-visit-mouse (event)
@@ -981,91 +1024,107 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
   (sroamer--list-draw)
   (message (if sroamer--recent "Newest first" "By folder")))
 
-(defun sroamer-show-all ()
-  "Leave the search and show all notes."
-  (interactive nil sroamer-list-mode)
-  (setq sroamer--query "")
-  (sroamer--list-draw))
+(defun sroamer--set-query (query)
+  "Search the list for QUERY; empty shows everything."
+  (setq sroamer--query query)
+  (sroamer--list-draw t))
 
-;;;###autoload
-(defun sroamer-search (query)
-  "List the notes with QUERY in their name or text.  Use #tag for tags.
-The list narrows while you type."
-  (interactive (list nil))
-  (sroamer)
-  (let ((list (current-buffer)) (before sroamer--query) timer)
-    (cl-flet ((show (q)
-                (when (buffer-live-p list)
-                  (with-current-buffer list
-                    (unless (equal q sroamer--query)
-                      (setq sroamer--query q)
-                      (goto-char (point-min))
-                      (sroamer--list-draw))))))
-      (if query (show query)
-        (condition-case nil
-            (show (string-trim
-                   (minibuffer-with-setup-hook
-                       (lambda ()
-                         (add-hook 'after-change-functions
-                                   (lambda (&rest _)
-                                     (when timer (cancel-timer timer))
-                                     (let ((mini (current-buffer)))
-                                       (setq timer (run-with-idle-timer
-                                                    0.15 nil
-                                                    (lambda ()
-                                                      (when (and (buffer-live-p mini) (minibufferp mini)
-                                                                 (active-minibuffer-window))
-                                                        (show (string-trim
-                                                               (with-current-buffer mini
-                                                                 (minibuffer-contents-no-properties))))))))))
-                                   nil t))
-                     (read-string "Search notes (#tag for tags): "))))
-          (quit (when timer (cancel-timer timer))
-                (show before)))
-        (when timer (cancel-timer timer))))))
+(defun sroamer-type (n)
+  "Add the typed character, N times, to the search."
+  (interactive "p" sroamer-list-mode)
+  (let ((char (if (characterp last-command-event) last-command-event
+                (event-basic-type last-command-event))))
+    ;; No leading space: it would match nothing you can see.
+    (unless (or (not (characterp char)) (and (eq char ?\s) (string-empty-p sroamer--query)))
+      (sroamer--set-query (concat sroamer--query (make-string n char))))))
+
+(defun sroamer-yank ()
+  "Add the last killed text to the search."
+  (interactive nil sroamer-list-mode)
+  (sroamer--set-query
+   (concat sroamer--query
+           (car (split-string (substring-no-properties (current-kill 0)) "[\n\r]+" t)))))
+
+(defun sroamer-delete-char ()
+  "Delete the last character of the search."
+  (interactive nil sroamer-list-mode)
+  (unless (string-empty-p sroamer--query)
+    (sroamer--set-query (substring sroamer--query 0 -1))))
+
+(defun sroamer-delete-word ()
+  "Delete the last word of the search."
+  (interactive nil sroamer-list-mode)
+  (sroamer--set-query (if (string-match "[^ ]+ *\\'" sroamer--query)
+                           (substring sroamer--query 0 (match-beginning 0))
+                         "")))
+
+(defun sroamer-clear ()
+  "Clear the search, or close the list if there is none."
+  (interactive nil sroamer-list-mode)
+  (if (string-empty-p sroamer--query)
+      (sroamer-close)
+    (sroamer--set-query "")))
 
 (defvar sroamer-list-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map [remap self-insert-command] #'sroamer-type)
     (pcase-dolist (`(,key . ,command)
-                   '(("n" . sroamer-next) ("j" . sroamer-next) ("p" . sroamer-previous) ("k" . sroamer-previous)
-                     ("RET" . sroamer-visit) ("<mouse-2>" . sroamer-visit-mouse) ("SPC" . sroamer-preview)
-                     ("TAB" . sroamer-toggle-folder) ("f" . sroamer-toggle-follow)
-                     ("/" . sroamer-search) ("s" . sroamer-search) ("DEL" . sroamer-show-all)
-                     ("o" . sroamer-toggle-sort) ("e" . sroamer-edit) ("b" . sroamer-browse)
-                     ("g" . sroamer-sync)))
+                   '(("<down>" . sroamer-next) ("C-n" . sroamer-next)
+                     ("<up>" . sroamer-previous) ("C-p" . sroamer-previous)
+                     ("RET" . sroamer-visit) ("<mouse-2>" . sroamer-visit-mouse)
+                     ("C-o" . sroamer-preview) ("TAB" . sroamer-toggle-folder)
+                     ("DEL" . sroamer-delete-char) ("M-DEL" . sroamer-delete-word)
+                     ("C-<backspace>" . sroamer-delete-word) ("C-y" . sroamer-yank)
+                     ("C-g" . sroamer-clear) ("<escape>" . sroamer-close)
+                     ("C-c C-q" . sroamer-close) ("C-c C-e" . sroamer-edit) ("C-c C-o" . sroamer-browse)
+                     ("C-c C-s" . sroamer-toggle-sort) ("C-c C-f" . sroamer-toggle-follow)
+                     ("C-c C-r" . sroamer-sync)))
       (define-key map (kbd key) command))
     (define-key map [follow-link] 'mouse-face)
     map)
-  "Keys in the list of notes.")
+  "Keys in the list of notes.  Everything else you type searches.")
 
-(define-derived-mode sroamer-list-mode special-mode "SRoamer"
-  "The list of SRoamer notes.
+(define-derived-mode sroamer-list-mode nil "SRoamer"
+  "The list of SRoamer notes.  Type to search it.
 
 \\{sroamer-list-mode-map}"
-  (setq truncate-lines t
+  (setq buffer-read-only t
+        truncate-lines t
         header-line-format
-        '((:eval (concat (propertize " SRoamer " 'face 'bold)
-                         (propertize (format " %d notes · " (hash-table-count sroamer--notes)) 'face 'shadow)
+        '((:eval (concat (propertize " Search: " 'face 'bold)
+                         (propertize (string-replace "%" "%%" sroamer--query) 'face 'sroamer-match)
+                         (propertize "▏" 'face 'bold)
+                         (when (string-empty-p sroamer--query)
+                           (propertize "type a word or #tag" 'face 'shadow))
+                         (propertize (format "   %d notes · " (hash-table-count sroamer--notes)) 'face 'shadow)
                          (sroamer--state-text)
-                         (unless (string-empty-p sroamer--query)
-                           (concat " · search: "
-                                   (propertize (string-replace "%" "%%" sroamer--query) 'face 'sroamer-match)))
-                         (propertize "   RET open  SPC preview  / search  o sort  g sync  ? keys" 'face 'shadow)))))
-  (define-key sroamer-list-mode-map "?" #'describe-mode)
+                         (propertize "   ↑/↓ browse  RET open  C-g close" 'face 'shadow)))))
   (hl-line-mode 1))
 
-;;;###autoload
-(defun sroamer ()
-  "Browse your SRoamer notes."
-  (interactive)
+;; Typing must reach the list, and the reading keys the note, for Evil users too.
+(declare-function evil-set-initial-state "ext:evil-core")
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'sroamer-list-mode 'emacs)
+  (evil-set-initial-state 'sroamer-note-mode 'emacs))
+
+(defun sroamer--open-list (query)
+  "Open the list at the bottom of the frame, searched for QUERY."
   (sroamer--ensure-connected)
   (let ((buffer (get-buffer-create "*SRoamer*")))
     (with-current-buffer buffer
-      (unless (derived-mode-p 'sroamer-list-mode)
-        (sroamer-list-mode)
-        (sroamer--list-draw)))
-    (pop-to-buffer-same-window buffer)
+      (unless (derived-mode-p 'sroamer-list-mode) (sroamer-list-mode))
+      (sroamer--set-query query))
+    (unless (get-buffer-window buffer) (setq sroamer--before nil))
+    (pop-to-buffer buffer `((display-buffer-reuse-window display-buffer-in-side-window)
+                            (side . bottom)
+                            (window-height . ,sroamer-list-height)))
     (sroamer--auto-sync)))
+
+;;;###autoload
+(defun sroamer ()
+  "Browse your SRoamer notes in a panel at the bottom.  Type to search."
+  (interactive)
+  (sroamer--open-list ""))
 
 ;;;; Reading a note
 
@@ -1130,8 +1189,9 @@ The list narrows while you type."
 (defun sroamer-open (name)
   "Show the note NAME."
   (unless (sroamer--note name) (user-error "There is no note named \"%s\"" name))
-  (pop-to-buffer (sroamer--note-buffer name)
-                 '((display-buffer-reuse-window display-buffer-same-window))))
+  (let ((buffer (sroamer--note-buffer name)))
+    (select-window (or (get-buffer-window buffer) (sroamer--main-window)))
+    (pop-to-buffer-same-window buffer)))
 
 (defun sroamer--read-note ()
   "Ask for a note, newest first."
@@ -1233,7 +1293,7 @@ The list narrows while you type."
     (pcase-dolist (`(,key . ,command)
                    '(("n" . sroamer-next-note) ("p" . sroamer-previous-note) ("l" . sroamer-back)
                      ("e" . sroamer-edit) ("b" . sroamer-browse) ("g" . sroamer-sync)
-                     ("/" . sroamer-search) ("s" . sroamer-search) ("f" . sroamer-find)
+                     ("/" . sroamer) ("s" . sroamer) ("f" . sroamer-find)
                      ("i" . imenu) ("L" . sroamer) ("?" . describe-mode)))
       (define-key map (kbd key) command))
     map)
@@ -1248,7 +1308,7 @@ The list narrows while you type."
         '((:eval (concat " " (propertize (string-replace "%" "%%" (string-replace "/" " › " (or sroamer--name "")))
                                          'face 'bold)
                          "  " (sroamer--state-text)
-                         (propertize "   n/p next/previous  l back  e edit  L list  ? keys" 'face 'shadow)))))
+                         (propertize "   n/p next/previous  l back  e edit  / list  ? keys" 'face 'shadow)))))
   (visual-line-mode 1))
 
 ;;;; Editing a note
@@ -1304,6 +1364,7 @@ The list narrows while you type."
           (buffer-disable-undo) (buffer-enable-undo)
           (goto-char (point-min))
           (set-buffer-modified-p nil))))
+    (sroamer--leave-list)
     (pop-to-buffer-same-window buffer)))
 
 (defun sroamer--put (content base)

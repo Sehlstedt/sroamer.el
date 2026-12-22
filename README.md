@@ -11,8 +11,7 @@ Emacs 30 or newer, in your init file:
 (use-package sroamer
   :vc (:url "https://github.com/Sehlstedt/sroamer.el" :rev :newest)
   :bind (("C-c n n" . sroamer)
-         ("C-c n f" . sroamer-find)
-         ("C-c n s" . sroamer-search)))
+         ("C-c n f" . sroamer-find)))
 ```
 
 Emacs 29: run this once, then use the same block without the `:vc` line.
@@ -40,25 +39,29 @@ normally the plain-text `~/.authinfo`. To have it encrypted, put this in your in
 
 ## Keys
 
+`M-x sroamer` opens the list in a panel at the bottom (`sroamer-list-height`). Just type to search
+names, labels and text, or `#tag` for tags. The note you move to shows in the window above.
+
 | List | |
 | --- | --- |
-| `n` `p` (or `j` `k`) | Move |
-| `RET` | Open the note, or fold the folder |
-| `SPC` | Preview in another window; again scrolls it |
-| `f` | Preview every note as you move |
+| Any text, `DEL`, `M-DEL`, `C-y` | Search, delete a character or word, paste |
+| `↑` `↓` (or `C-p` `C-n`) | Move, showing each note above |
+| `RET` | Open the note and close the list, or fold the folder |
+| `C-g` | Clear the search; again closes the list and puts back what was above |
+| `ESC` | Close the list right away (graphical Emacs; `C-c C-q` works everywhere) |
 | `TAB` | Fold the folder |
-| `/` or `s` | Search names, labels and text while you type; `#tag` for tags |
-| `DEL` | Leave the search |
-| `o` | Newest first / by folder |
-| `e` `b` `g` | Edit, open in the browser, sync now |
+| `C-o` | Show the note above; again scrolls it |
+| `C-c C-s` | Newest first / by folder |
+| `C-c C-f` | Showing notes as you move, on or off (`sroamer-follow`) |
+| `C-c C-e` `C-c C-o` `C-c C-r` | Edit, open in the browser, sync now |
 
 | Note | |
 | --- | --- |
-| `n` `p` | Next / previous note in the list |
+| `n` `p` | Next / previous note in the list, or among the search hits |
 | `RET` `TAB` | Follow a link or tag, go to the next one |
 | `l` | Back |
 | `i` | Jump to a heading |
-| `e` `f` `L` `q` | Edit, find another note, the list, close |
+| `e` `f` `/` `q` | Edit, find another note, the list, close |
 
 While editing, `C-x C-s` saves, `C-c C-c` saves and closes, and `C-c C-k` discards. You get Markdown
 highlighting if `markdown-mode` is installed.
