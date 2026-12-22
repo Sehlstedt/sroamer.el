@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Sehlstedt
 
 ;; Author: Sehlstedt
-;; Version: 0.2.0
+;; Version: 0.2.1
 ;; Package-Requires: ((emacs "28.1"))
 ;; Keywords: outlines, hypermedia, convenience
 ;; URL: https://github.com/Sehlstedt/sroamer.el
@@ -73,6 +73,13 @@ nil means auth-source: the entry for the server's host with the login
   "Non-nil shows the note at point above the list as you move."
   :type 'boolean)
 
+(defcustom sroamer-ascii 'auto
+  "Whether to draw lines, bullets and icons in plain ASCII.
+`auto' does so in the Windows console, and for symbols that Emacs knows the
+terminal can't show.  Use t if they still show as question marks, or nil if
+your Windows terminal shows them fine."
+  :type '(choice (const :tag "When needed" auto) (const :tag "Always" t) (const :tag "Never" nil)))
+
 (defcustom sroamer-curl-program "curl"
   "The curl program."
   :type 'string)
@@ -96,8 +103,12 @@ nil means auth-source: the entry for the server's host with the login
 (defface sroamer-code '((t :inherit (fixed-pitch font-lock-string-face)))
   "Inline code.")
 (defface sroamer-code-block
-  '((((background dark)) :inherit fixed-pitch :background "#262a33" :extend t)
-    (t :inherit fixed-pitch :background "#f0f1f4" :extend t))
+  ;; With 256 colours, only greys from that palette: others can turn into bright blue.
+  '((((min-colors 16777216) (background dark)) :inherit fixed-pitch :background "#262a33" :extend t)
+    (((min-colors 16777216)) :inherit fixed-pitch :background "#f0f1f4" :extend t)
+    (((min-colors 256) (background dark)) :inherit fixed-pitch :background "#303030" :extend t)
+    (((min-colors 256)) :inherit fixed-pitch :background "#eeeeee" :extend t)
+    (t :inherit fixed-pitch))
   "Code blocks.")
 (defface sroamer-quote '((t :inherit font-lock-doc-face :slant italic))
   "Quotes.")
@@ -109,6 +120,29 @@ nil means auth-source: the entry for the server's host with the login
   "Links to notes that don't exist.")
 (defface sroamer-match '((t :inherit match))
   "Search hits.")
+
+;;;; Symbols
+
+(defconst sroamer--ascii
+  '((?─ . "-") (?│ . "|") (?┌ . "+") (?┬ . "+") (?┐ . "+") (?├ . "+") (?┼ . "+") (?┤ . "+")
+    (?└ . "+") (?┴ . "+") (?┘ . "+") (?▎ . "|") (?▏ . "|") (?• . "*") (?☐ . "[ ]") (?☑ . "[x]")
+    (?▦ . "#") (?▣ . "[img]") (?▸ . "+") (?▾ . "-") (?⚠ . "!") (?… . "...") (?· . "-") (?› . ">")
+    (?↑ . "Up") (?↓ . "Down"))
+  "What to draw instead of symbols that the terminal can't show.")
+
+(defun sroamer--symbols (string)
+  "STRING, with the symbols this display can't show replaced by ASCII.
+Without this they show as question marks in a terminal that isn't UTF-8.
+For our own symbols only, never for text from a note."
+  (mapconcat (lambda (c)
+               (let ((ascii (alist-get c sroamer--ascii)))
+                 (if (and ascii sroamer-ascii
+                          (or (eq sroamer-ascii t)
+                              ;; Emacs can't tell what the Windows console is able to draw.
+                              (and (eq system-type 'windows-nt) (not (display-graphic-p)))
+                              (not (char-displayable-p c))))
+                     ascii (char-to-string c))))
+             string ""))
 
 ;;;; Talking to the server
 
@@ -485,10 +519,10 @@ LOUD means report the result."
 
 (defun sroamer--state-text ()
   "The sync state for header lines."
-  (cond (sroamer--syncing (propertize sroamer--syncing 'face 'shadow))
-        (sroamer--status (propertize (replace-regexp-in-string "%" "%%" (concat "⚠ " sroamer--status))
+  (cond (sroamer--syncing (sroamer--symbols sroamer--syncing))
+        (sroamer--status (propertize (replace-regexp-in-string "%" "%%" (concat (sroamer--symbols "⚠ ") sroamer--status))
                                      'face 'warning))
-        (sroamer--synced (propertize (format-time-string "synced %H:%M" sroamer--synced) 'face 'shadow))
+        (sroamer--synced (format-time-string "synced %H:%M" sroamer--synced))
         (t "")))
 
 ;;;; Names, dates and links
@@ -543,7 +577,7 @@ LOUD means report the result."
 
 (defconst sroamer--inline-re
   (concat "\\(?1:`+\\)\\(?2:.+?\\)\\1"
-          "\\|\\(?3:\\*\\*\\|__\\)\\(?4:.+?\\)\\3"
+          "\\|\\(?3:\\*\\*\\|__\\)\\(?4:\\*[^*]+\\*\\|.+?\\)\\3"
           "\\|\\(?5:[*_]\\)\\(?6:[^ *_]\\(?:.*?[^ *_]\\)??\\)\\5"
           "\\|~~\\(?7:.+?\\)~~"
           "\\|!\\[\\(?8:[^]]*\\)\\](\\(?9:[^) \t]+\\)\\(?:[ \t]+\"[^\"]*\"\\)?)"
@@ -604,7 +638,7 @@ LOUD means report the result."
                  ((funcall m 7) (sroamer--faced (sroamer--inline-1 (funcall m 7)) '(:strike-through t)))
                  ((funcall m 9)
                   (let ((alt (funcall m 8)) (src (funcall m 9)))
-                    (sroamer--link (concat "▣ " (if (string-empty-p alt) "image" alt)) src)))
+                    (sroamer--link (concat (sroamer--symbols "▣ ") (if (string-empty-p alt) "image" alt)) src)))
                  ((funcall m 11)
                   (let ((label (funcall m 10)) (href (funcall m 11)))
                     (sroamer--link (sroamer--inline-1 label) href)))
@@ -644,10 +678,11 @@ ALIGNS has `right', `center' or nil per column."
          (widths (cl-loop for i below cols
                           collect (apply #'max 1 (mapcar (lambda (r) (string-width (nth i r))) rows))))
          (rule (lambda (l m r)
-                 (insert (propertize (concat l (mapconcat (lambda (w) (make-string (+ w 2) ?─)) widths m) r)
+                 (insert (propertize (concat (sroamer--symbols l) (mapconcat (lambda (w) (make-string (+ w 2) (string-to-char (sroamer--symbols "─")))) widths (sroamer--symbols m))
+                                             (sroamer--symbols r))
                                      'face 'shadow)
                          "\n")))
-         (bar (propertize "│" 'face 'shadow))
+         (bar (propertize (sroamer--symbols "│") 'face 'shadow))
          (start (point)))
     (funcall rule "┌" "┬" "┐")
     (cl-loop
@@ -670,6 +705,11 @@ ALIGNS has `right', `center' or nil per column."
       (substring content (match-end 0))
     content))
 
+(defun sroamer--gap ()
+  "Leave an empty line above what comes next, except at the top of a note."
+  (unless (or (bobp) (looking-back "\n\n" (max (point-min) (- (point) 2))))
+    (insert "\n")))
+
 (defun sroamer--insert-markdown (content)
   "Insert the note text CONTENT, formatted."
   (let* ((lines (split-string (replace-regexp-in-string "\r$" "" (sroamer--body content)) "\n"))
@@ -690,13 +730,16 @@ ALIGNS has `right', `center' or nil per column."
             (add-face-text-property start (point) 'sroamer-code-block t)))
          ;; section header: #---- Title ----
          ((string-match "\\`#---+[ \t]*\\(.*?\\)[ \t]*-*[ \t]*\\'" line)
-          (insert (if (string-empty-p (match-string 1 line))
-                      "\n"
-                    (propertize (concat " " (match-string 1 line) "\n")
-                                'face 'sroamer-section 'sroamer-heading t))))
+          (let ((title (match-string 1 line)))
+            (sroamer--gap)
+            (unless (string-empty-p title)
+              (insert (propertize (concat " " title "\n")
+                                  'face 'sroamer-section 'sroamer-heading t)))))
          ;; heading
          ((string-match "\\`\\(#\\{1,6\\}\\)[ \t]+\\(.*?\\)[ \t]*#*[ \t]*\\'" line)
           (let ((level (length (match-string 1 line))) (text (match-string 2 line)))
+            ;; Terminals have one text size, so the space is what sets headings apart.
+            (sroamer--gap)
             (insert (propertize (sroamer--faced (sroamer--inline text)
                                                 (pcase level (1 'sroamer-heading-1) (2 'sroamer-heading-2)
                                                        (_ 'sroamer-heading-3)))
@@ -704,10 +747,10 @@ ALIGNS has `right', `center' or nil per column."
                     "\n")))
          ;; rule
          ((string-match-p "\\`[ ]\\{0,3\\}\\(?:\\(?:-[ \t]*\\)\\{3,\\}\\|\\(?:\\*[ \t]*\\)\\{3,\\}\\|\\(?:_[ \t]*\\)\\{3,\\}\\)\\'" line)
-          (insert (propertize (make-string 40 ?─) 'face 'shadow) "\n"))
+          (insert (propertize (sroamer--symbols (make-string 40 ?─)) 'face 'shadow) "\n"))
          ;; quote
          ((string-match "\\`[ \t]*>[ \t]?\\(.*\\)\\'" line)
-          (let ((bar (propertize "▎ " 'face 'shadow)))
+          (let ((bar (propertize (sroamer--symbols "▎ ") 'face 'shadow)))
             (insert (propertize (concat bar (sroamer--faced (sroamer--inline (match-string 1 line)) 'sroamer-quote))
                                 'wrap-prefix bar)
                     "\n")))
@@ -716,7 +759,8 @@ ALIGNS has `right', `center' or nil per column."
           (let* ((indent (replace-regexp-in-string "\t" "    " (match-string 1 line)))
                  (bullet (match-string 2 line)) (box (match-string 3 line)) (text (match-string 4 line))
                  (done (and box (not (equal box " "))))
-                 (mark (cond (done "☑") (box "☐") ((string-match-p "[0-9]" bullet) bullet) (t "•")))
+                 (mark (sroamer--symbols
+                        (cond (done "☑") (box "☐") ((string-match-p "[0-9]" bullet) bullet) (t "•"))))
                  (lead (concat indent (propertize mark 'face (if done 'success 'font-lock-keyword-face)) " "))
                  (text (sroamer--inline text)))
             (insert (propertize (concat lead (if done (sroamer--faced text 'sroamer-done) text))
@@ -745,7 +789,7 @@ ALIGNS has `right', `center' or nil per column."
 
 (defun sroamer--icon (note)
   "A symbol for NOTE's type."
-  (pcase (plist-get note :type) ("list" "☑") ("sheet" "▦") (_ "•")))
+  (sroamer--symbols (pcase (plist-get note :type) ("list" "☑") ("sheet" "▦") (_ "•"))))
 
 (defun sroamer--sorted (notes &optional recent)
   "NOTES by name, or newest first if RECENT."
@@ -826,7 +870,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
   (let* ((node (gethash folder tree))
          (closed (and folder (member folder sroamer--closed))))
     (when folder
-      (insert (propertize (concat (make-string (1+ (* 2 (1- depth))) ?\s) (if closed "▸ " "▾ ")
+      (insert (propertize (concat (make-string (1+ (* 2 (1- depth))) ?\s) (sroamer--symbols (if closed "▸ " "▾ "))
                                   (propertize (sroamer--base folder) 'face 'sroamer-folder)
                                   (propertize (format "  %d" (sroamer--count folder tree)) 'face 'shadow)
                                   "\n")
@@ -865,7 +909,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
     (erase-buffer)
     (cond
      ((null notes)
-      (insert "\n  " (if sroamer--status "Nothing downloaded yet." "Getting your notes…") "\n"))
+      (insert "\n  " (if sroamer--status "Nothing downloaded yet." (sroamer--symbols "Getting your notes…")) "\n"))
      ((not (string-empty-p sroamer--query))
       (let ((hits (sroamer--search sroamer--query)))
         (if (not hits)
@@ -1091,14 +1135,14 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
   (setq buffer-read-only t
         truncate-lines t
         header-line-format
-        '((:eval (concat (propertize " Search: " 'face 'bold)
+        '((:eval (concat " Search: "
                          (propertize (string-replace "%" "%%" sroamer--query) 'face 'sroamer-match)
-                         (propertize "▏" 'face 'bold)
+                         (sroamer--symbols "▏")
                          (when (string-empty-p sroamer--query)
-                           (propertize "type a word or #tag" 'face 'shadow))
-                         (propertize (format "   %d notes · " (hash-table-count sroamer--notes)) 'face 'shadow)
+                           "type a word or #tag")
+                         (sroamer--symbols (format "   %d notes · " (hash-table-count sroamer--notes)))
                          (sroamer--state-text)
-                         (propertize "   ↑/↓ browse  RET open  C-g close" 'face 'shadow)))))
+                         (sroamer--symbols "   ↑/↓ browse  RET open  C-g close")))))
   (hl-line-mode 1))
 
 ;; Typing must reach the list, and the reading keys the note, for Evil users too.
@@ -1157,7 +1201,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
                                 (sroamer--ago (plist-get note :updated))
                                 (and (plist-get note :pinned) "pinned")
                                 (and (plist-get note :labels) (string-join (plist-get note :labels) ", "))))
-                " · ")
+                (sroamer--symbols " · "))
                'face 'shadow)
               "\n\n")
       (sroamer--insert-markdown
@@ -1305,10 +1349,9 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
 \\{sroamer-note-mode-map}"
   (setq imenu-create-index-function #'sroamer--imenu
         header-line-format
-        '((:eval (concat " " (propertize (string-replace "%" "%%" (string-replace "/" " › " (or sroamer--name "")))
-                                         'face 'bold)
+        '((:eval (concat " " (string-replace "%" "%%" (string-replace "/" (sroamer--symbols " › ") (or sroamer--name "")))
                          "  " (sroamer--state-text)
-                         (propertize "   n/p next/previous  l back  e edit  / list  ? keys" 'face 'shadow)))))
+                         "   n/p next/previous  l back  e edit  / list  ? keys"))))
   (visual-line-mode 1))
 
 ;;;; Editing a note
@@ -1331,7 +1374,7 @@ TREE maps a folder to (SUBFOLDERS . NOTES)."
     (setq buffer-offer-save t
           header-line-format
           (substitute-command-keys
-           "\\<sroamer-edit-mode-map> Editing.  \\[save-buffer] save · \\[sroamer-edit-finish] save and close · \\[sroamer-edit-cancel] discard"))
+           "\\<sroamer-edit-mode-map> Editing.  \\[save-buffer] save, \\[sroamer-edit-finish] save and close, \\[sroamer-edit-cancel] discard"))
     (add-hook 'write-contents-functions #'sroamer--edit-save nil t)
     (add-hook 'kill-buffer-query-functions #'sroamer--edit-kill-p nil t)))
 

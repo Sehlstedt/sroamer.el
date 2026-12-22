@@ -78,6 +78,26 @@ highlighting if `markdown-mode` is installed.
 - Creating, renaming and deleting notes, and showing images, is left to the other apps. Images and
   attachments open in the browser.
 
+## In a terminal
+
+Works with `emacs -nw` on Linux and Windows. Headings get their own colour and space around them,
+since a terminal has one text size.
+
+Lines, bullets and icons are drawn in ASCII where Emacs knows the terminal can't show them, and
+always when Emacs runs directly in the Windows console.
+
+- Lines and bullets show as `?`: `(setq sroamer-ascii t)`.
+- Your Windows terminal shows them fine: `(setq sroamer-ascii nil)`.
+- Letters like `åäö` are wrong too: Emacs and the terminal disagree about the encoding. Fix this
+  before you edit: notes stay intact, but Emacs may take the letters you type for commands. This
+  is common over SSH, when the server has no locale set (`echo $LANG` is empty). Put
+  `export LANG=C.UTF-8` in the server's `~/.profile` and log in again, or add this to your init file:
+
+```elisp
+(set-terminal-coding-system 'utf-8)
+(set-keyboard-coding-system 'utf-8)
+```
+
 ## Tests
 
 ```bash

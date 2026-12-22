@@ -37,6 +37,22 @@
     (should-not (get-text-property 2 'face (sroamer--inline "a#tag")))
     (should-not (get-text-property 0 'face (sroamer--inline "#123")))))
 
+(ert-deftest sroamer-test-bold-italic ()
+  (should (equal (substring-no-properties (sroamer--inline "a ***b c*** **d** ***e**")) "a b c d *e")))
+
+(ert-deftest sroamer-test-ascii ()
+  (cl-letf (((symbol-function 'char-displayable-p) (lambda (c) (< c 128))))
+    (should (equal (sroamer-test-render "- [x] å\n- b\n---\n| A |\n|---|\n| · |")
+                   (concat "[x] å\n* b\n" (make-string 40 ?-) "\n+---+\n| A |\n+---+\n| · |\n+---+")))))
+
+(ert-deftest sroamer-test-windows-console ()
+  (cl-letf (((symbol-function 'char-displayable-p) #'always)
+            ((symbol-function 'display-graphic-p) #'ignore))
+    (let ((system-type 'windows-nt))
+      (should (equal (sroamer--symbols "☑ ─") "[x] -"))
+      (let ((sroamer-ascii nil)) (should (equal (sroamer--symbols "☑ ─") "☑ ─"))))
+    (let ((system-type 'gnu/linux)) (should (equal (sroamer--symbols "☑ ─") "☑ ─")))))
+
 (ert-deftest sroamer-test-links ()
   (should (equal (sroamer--link-target "Projects%2FN%C3%A4t.md#top") "Projects/Nät"))
   (should-not (sroamer--link-target "https://example.com"))
@@ -45,11 +61,12 @@
   (should-error (sroamer--follow "javascript:alert(1)") :type 'user-error))
 
 (ert-deftest sroamer-test-blocks ()
-  (should (equal (sroamer-test-render "---\ntype: list\n---\n- [ ] a\n- [x] b\n") "☐ a\n☑ b"))
-  (should (equal (sroamer-test-render "```\n# no *x*\n```\n# Yes\r\n") "  # no *x*\nYes"))
-  (should (equal (sroamer-test-render "```\nnever closed") "  never closed"))
-  (should (equal (sroamer-test-render "| A | B |\n|---|--:|\n| x\\|y | 1 |\nend")
-                 "┌─────┬───┐\n│ A   │ B │\n├─────┼───┤\n│ x|y │ 1 │\n└─────┴───┘\nend")))
+  (cl-letf (((symbol-function 'char-displayable-p) #'always))
+    (should (equal (sroamer-test-render "---\ntype: list\n---\n- [ ] a\n- [x] b\n") "☐ a\n☑ b"))
+    (should (equal (sroamer-test-render "```\n# no *x*\n```\n# Yes\r\n") "  # no *x*\n\nYes"))
+    (should (equal (sroamer-test-render "```\nnever closed") "  never closed"))
+    (should (equal (sroamer-test-render "| A | B |\n|---|--:|\n| x\\|y | 1 |\nend")
+                   "┌─────┬───┐\n│ A   │ B │\n├─────┼───┤\n│ x|y │ 1 │\n└─────┴───┘\nend"))))
 
 (ert-deftest sroamer-test-drop-title ()
   (should (equal (sroamer--drop-title "# Home\n\nMy **text**\n" "Home") "My **text**\n"))
